@@ -22,6 +22,7 @@
     "test:integration": "node tools/integration.mjs && node --import tsx scripts/test-integration.ts",
     "test:live": "node tools/live.mjs && node --import tsx scripts/test-live.ts",
     "dev:slack": "npm run dev --workspace channel",
+    "dev:slack:direct": "npm run dev:direct --workspace channel",
     "dev:worker": "trigger dev",
     "dev:up": "node --import tsx scripts/dev-up.ts",
     "dev:down": "docker compose -f infra/compose.yaml down",

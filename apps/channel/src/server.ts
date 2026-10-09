@@ -1,13 +1,20 @@
 /** @accord/channel — server entrypoint.
- * Boots CopilotKit runtime with direct Slack adapter and starts persistent HTTP listener.
+ * Boots the Accord Slack Channel and a persistent HTTP listener (/health, /traces).
+ *
+ * ACCORD_SLACK_TRANSPORT selects how Slack events arrive:
+ * - managed (default): CopilotKit runtime + Intelligence activate the Channel.
+ * - direct: the Channel runs on its own Bolt Socket Mode connection with no Intelligence
+ *   dependency, for when Intelligence is unavailable (for example returning 503).
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { CopilotKitIntelligence, CopilotRuntime } from '@copilotkit/runtime/v2';
 import { createCopilotNodeListener } from '@copilotkit/runtime/v2/node';
+import type { ApplicationPort } from '@accord/contracts';
 import { createConfiguredApplication } from '@accord/core';
 import { createSlackChannel } from './channel.js';
-import { loadChannelConfig } from './config.js';
+import { loadChannelConfig, type ChannelAppConfig } from './config.js';
+import { directSlackTransport } from './direct-transport.js';
 import { getHealthStatus } from './health.js';
 import { redact } from './code-tools.js';
 import { TraceHub } from './trace.js';
@@ -16,15 +23,24 @@ async function main() {
   const config = loadChannelConfig();
   const app = await createConfiguredApplication();
 
+  // Live traces for the dashboard. Served only when ACCORD_TRACE_TOKEN is configured.
+  const traceToken = process.env.ACCORD_TRACE_TOKEN?.trim() || null;
+  const trace = new TraceHub((text) => redact(text, config.knownSecretValues));
+
+  if (config.transport === 'direct') {
+    await startDirect(app, config, trace, traceToken);
+  } else {
+    await startManaged(app, config, trace, traceToken);
+  }
+}
+
+async function startManaged(app: ApplicationPort, config: ChannelAppConfig, trace: TraceHub, traceToken: string | null) {
   const intelligence = new CopilotKitIntelligence({
     apiKey: config.intelligenceApiKey,
     apiUrl: config.intelligenceApiUrl,
     wsUrl: config.intelligenceWsUrl,
   });
 
-  // Live traces for the dashboard. Served only when ACCORD_TRACE_TOKEN is configured.
-  const traceToken = process.env.ACCORD_TRACE_TOKEN?.trim() || null;
-  const trace = new TraceHub((text) => redact(text, config.knownSecretValues));
   const slackChannel = createSlackChannel(app, config, trace);
 
   const runtime = new CopilotRuntime({
@@ -34,22 +50,14 @@ async function main() {
   });
 
   let teardown: (() => Promise<void>) | undefined;
-  const shutdown = async () => {
-    console.log('\n  Shutting down Accord Slack bridge...');
-    await teardown?.();
-    process.exit(0);
-  };
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
+  installShutdown(() => teardown?.());
 
   const listener = createCopilotNodeListener({ runtime, basePath: '/api/copilotkit' });
   const channels = listener.channels;
 
   const server = createServer(async (req, res) => {
     if (req.url === '/health' && req.method === 'GET') {
-      const health = await getHealthStatus(app, () => channels.status());
-      res.writeHead(health.status === 'healthy' ? 200 : 503, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(health));
+      await serveHealth(res, app, () => channels.status());
       return;
     }
     if (req.url?.startsWith('/traces')) {
@@ -70,6 +78,7 @@ async function main() {
   const status = channels.status();
   if (status.overall !== 'online') {
     console.error(`\n  Channel is not online: ${JSON.stringify(status)}\n`);
+    console.error('  If CopilotKit Intelligence is unavailable, set ACCORD_SLACK_TRANSPORT=direct to run the bridge on its own Slack Socket Mode connection.\n');
     await teardown();
     process.exit(1);
   }
@@ -77,6 +86,69 @@ async function main() {
   server.listen(config.port, () => {
     console.log(`\n  ✓ Accord Slack Channel "${config.channelCode}" online — listening on :${config.port}`);
   });
+}
+
+/**
+ * The direct transport: the same Channel, handlers, tools and cards, started on the Slack adapter's
+ * own Bolt Socket Mode connection. No CopilotKit runtime or Intelligence call is made.
+ * `channel.ɵruntime.start()` is the lifecycle seam the CopilotKit runtime itself uses to start
+ * direct adapters; a test pins it so a Channels upgrade that removes it fails loudly.
+ */
+async function startDirect(app: ApplicationPort, config: ChannelAppConfig, trace: TraceHub, traceToken: string | null) {
+  const slackChannel = createSlackChannel(app, config, trace, directSlackTransport(app, config));
+  let started = false;
+
+  const server = createServer(async (req, res) => {
+    if (req.url === '/health' && req.method === 'GET') {
+      await serveHealth(res, app, () => ({ overall: started ? 'online' : 'offline' }));
+      return;
+    }
+    if (req.url?.startsWith('/traces')) {
+      serveTraces(req, res, trace, traceToken);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const teardown = async () => {
+    if (started) {
+      started = false;
+      await slackChannel.channel.ɵruntime.stop();
+    }
+    await slackChannel.close();
+    if (server.listening) server.close();
+  };
+  installShutdown(teardown);
+
+  try {
+    // Rejects when the Slack adapter cannot authenticate or connect (for example a bad token).
+    await slackChannel.channel.ɵruntime.start();
+    started = true;
+  } catch (error) {
+    console.error('\n  Direct Slack transport failed to start:', error instanceof Error ? error.message : error, '\n');
+    await teardown();
+    process.exit(1);
+  }
+
+  server.listen(config.port, () => {
+    console.log(`\n  ✓ Accord Slack Channel online (direct Socket Mode, no CopilotKit Intelligence) — listening on :${config.port}`);
+  });
+}
+
+function installShutdown(teardown: () => Promise<void> | undefined) {
+  const shutdown = async () => {
+    console.log('\n  Shutting down Accord Slack bridge...');
+    await teardown();
+    process.exit(0);
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+async function serveHealth(res: ServerResponse, app: ApplicationPort, status: () => { overall: string }) {
+  const health = await getHealthStatus(app, status);
+  res.writeHead(health.status === 'healthy' ? 200 : 503, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(health));
 }
 
 main().catch((err) => {

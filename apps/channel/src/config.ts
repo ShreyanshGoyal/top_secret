@@ -3,8 +3,19 @@
  */
 import { AccordError, publicError } from '@accord/contracts';
 
+/**
+ * How Slack events reach the bridge.
+ * - `managed`: CopilotKit Intelligence activates the Channel (the default; needs Intelligence).
+ * - `direct`: the bridge runs the same Channel on its own Bolt Socket Mode connection, with no
+ *   dependency on CopilotKit Intelligence. Use it when Intelligence is unavailable.
+ */
+export type SlackTransport = 'managed' | 'direct';
+
 export interface ChannelAppConfig {
+  transport: SlackTransport;
+  /** Empty in `direct` mode when not configured: only the managed transport uses it. */
   intelligenceApiKey: string;
+  /** Empty in `direct` mode when not configured: only the managed transport requires it. */
   channelCode: string;
   slackBotToken: string;
   slackAppToken: string;
@@ -35,8 +46,15 @@ export function loadChannelConfig(env: Record<string, string | undefined> = proc
     return val.trim();
   };
 
-  const intelligenceApiKey = get('INTELLIGENCE_API_KEY');
-  const channelCode = get('CHANNEL_CODE');
+  const transportRaw = (env.ACCORD_SLACK_TRANSPORT ?? '').trim() || 'managed';
+  if (transportRaw !== 'managed' && transportRaw !== 'direct') {
+    throw new AccordError(publicError('INVALID_INPUT', 'ACCORD_SLACK_TRANSPORT must be managed or direct'));
+  }
+  const transport: SlackTransport = transportRaw;
+  const optional = (key: string): string => env[key]?.trim() ?? '';
+
+  const intelligenceApiKey = transport === 'managed' ? get('INTELLIGENCE_API_KEY') : optional('INTELLIGENCE_API_KEY');
+  const channelCode = transport === 'managed' ? get('CHANNEL_CODE') : optional('CHANNEL_CODE');
   const slackBotToken = get('SLACK_BOT_TOKEN');
   const slackAppToken = get('SLACK_APP_TOKEN');
   const teamId = get('ACCORD_SLACK_TEAM_ID');
@@ -68,6 +86,7 @@ export function loadChannelConfig(env: Record<string, string | undefined> = proc
   const mode = env.ACCORD_MODE === 'live' ? 'live' : 'demo';
 
   return {
+    transport,
     intelligenceApiKey,
     channelCode,
     slackBotToken,

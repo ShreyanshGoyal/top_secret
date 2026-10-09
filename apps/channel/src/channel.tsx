@@ -1,7 +1,7 @@
 /** @accord/channel — CopilotKit Channels Slack channel setup.
  * Handles direct Slack Socket Mode events, enrollment, inbound normalization, and native interaction routing.
  */
-import { createChannel } from '@copilotkit/channels';
+import { createChannel, type CreateChannelOptions } from '@copilotkit/channels';
 import { slack, defaultSlackTools, defaultSlackContext } from '@copilotkit/channels/slack';
 import type { ApplicationPort, OwnerAction } from '@accord/contracts';
 import { LIMITS } from '@accord/contracts';
@@ -133,7 +133,18 @@ async function ingestRequestedKnowledge(
   return true;
 }
 
-export function createSlackChannel(app: ApplicationPort, config: ChannelAppConfig, trace?: TraceHub) {
+/**
+ * Transport-specific Channel wiring. The managed transport passes nothing and keeps the defaults;
+ * the direct transport supplies its agent facade and state store (see `direct-transport.ts`).
+ * `adapters` exists so tests can drive the real handlers without a Slack connection.
+ */
+export interface SlackChannelTransport {
+  adapters?: CreateChannelOptions['adapters'];
+  agent?: CreateChannelOptions['agent'];
+  store?: CreateChannelOptions['store'];
+}
+
+export function createSlackChannel(app: ApplicationPort, config: ChannelAppConfig, trace?: TraceHub, transport: SlackChannelTransport = {}) {
   const codeConfig = {
     githubToken: config.github.token,
     owner: config.github.owner,
@@ -220,15 +231,17 @@ export function createSlackChannel(app: ApplicationPort, config: ChannelAppConfi
   };
 
   const channel = createChannel({
-    name: config.channelCode,
+    // Required by the managed transport; optional for a direct adapter.
+    name: config.channelCode || undefined,
     identifyUser: 'platform',
-    adapters: [
+    adapters: transport.adapters ?? [
       slack({
         botToken: config.slackBotToken,
         appToken: config.slackAppToken,
       }),
     ],
-    agent: makeChannelAgent,
+    agent: transport.agent ?? makeChannelAgent,
+    ...(transport.store ? { store: transport.store } : {}),
     tools,
     context: [
       ...defaultSlackContext,

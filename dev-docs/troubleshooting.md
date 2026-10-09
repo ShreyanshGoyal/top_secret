@@ -49,6 +49,45 @@ laptop its own Intelligence project.
 `onMessage`, and this kit gates that on `thread.isSubscribed()`. Verify with a
 channel mention first.
 
+## CopilotKit Intelligence returns 503 and Slack gets no replies
+
+The managed transport cannot start without CopilotKit Intelligence
+(`api.intelligence.copilotkit.ai`). When it is unavailable, activation fails, the channel never
+reports `online`, and `server.ts` exits before handling any Slack event. Check it with:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://api.intelligence.copilotkit.ai
+```
+
+Switch the bridge to the direct transport, which runs the same Channel (handlers, tools, cards) on
+the Slack app's own Socket Mode connection and makes no Intelligence call:
+
+```dotenv
+ACCORD_SLACK_TRANSPORT=direct
+```
+
+```bash
+npm run dev:slack            # honours ACCORD_SLACK_TRANSPORT from .env
+npm run dev:slack:direct     # or force direct for one run
+```
+
+It needs `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` and the manifest in `apps/channel/slack-app-manifest.json`
+(Socket Mode, `app_mention`, `message.channels`, interactivity). `INTELLIGENCE_API_KEY` and
+`CHANNEL_CODE` become optional. Startup prints
+`online (direct Socket Mode, no CopilotKit Intelligence)`; a bad token exits with Slack's error
+(for example `invalid_auth`).
+
+- **Run one bridge per Slack app.** Slack spreads Socket Mode events across open connections, so
+  a second bridge (or a teammate's laptop) silently takes some of the messages.
+- **Switch back** by setting `ACCORD_SLACK_TRANSPORT=managed` (or removing it) once Intelligence is healthy.
+- **What the direct transport adds, and why:** a fresh inner agent per run (`channel-run-agent.ts`;
+  otherwise every tool-calling turn fails with `Agent is already running`), subscriptions backed by
+  Accord's durable enrollment (`subscription-store.ts`; otherwise follow-ups in enrolled threads are
+  dropped after a restart), and serial turns per thread, as managed delivery had.
+  `npm test --workspace channel` covers each one, including control cases showing the failure without it.
+- `/health` reports `slack.channelStatus: "online"` once the Socket Mode adapter has started; Bolt
+  reconnects the socket on its own.
+
 ## The dashboard looks broken but is not
 
 - **Agent run: `—`** even after a successful turn — expected.

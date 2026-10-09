@@ -30,6 +30,12 @@ npm run dev:slack
 
 Invite the bot to a Slack channel and mention it in a populated thread. CopilotKit Intelligence manages the Slack connection; this listener needs no public tunnel or Slack app token on the managed path.
 
+### When CopilotKit Intelligence is down
+
+Set `ACCORD_SLACK_TRANSPORT=direct` (or run `npm run dev:slack:direct`) to run the same Channel on
+the Slack app's own Socket Mode connection without Intelligence. See
+[troubleshooting](../../dev-docs/troubleshooting.md#copilotkit-intelligence-returns-503-and-slack-gets-no-replies).
+
 ## Try the flow
 
 1. Add two or three facts to a Slack thread before mentioning the agent.
@@ -45,7 +51,8 @@ Use [demo prompts](../../dev-docs/demo-prompts.md#slack-context-sources-card-fol
 |---|---|
 | Agent and model | [Shared agent factory](../../packages/agent-core/src/agent.ts), using CopilotKit's built-in agent |
 | Channel lifecycle | [src/channel.tsx](src/channel.tsx): mention, subscribe, respond to subscribed messages |
-| Channel-only run adapter | [src/agent.ts](src/agent.ts): keeps outer transcript/state while using fresh inner agent runs |
+| Agent factory | [src/agent.ts](src/agent.ts): the Accord BuiltInAgent and prompt |
+| Direct transport | [src/direct-transport.ts](src/direct-transport.ts), [src/channel-run-agent.ts](src/channel-run-agent.ts), [src/subscription-store.ts](src/subscription-store.ts): Socket Mode without Intelligence |
 | Thread context and research | [src/tools.tsx](src/tools.tsx) and [src/search.tsx](src/search.tsx): `read_thread` and Exa-backed `search_web` |
 | Native cards | [src/components.tsx](src/components.tsx): incident card and timeline via Channels JSX |
 | Prompt | [Shared prompt](../../packages/agent-core/src/prompt.ts) |

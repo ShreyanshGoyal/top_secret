@@ -7,6 +7,7 @@ export type AccordMode = 'demo' | 'live';
 export interface AccordConfig {
   mode: AccordMode;
   model: { apiKey: string; model: string; provider?: 'openai' | 'google'; reasoningEffort?: string };
+  /** Empty strings when ACCORD_SLACK_TRANSPORT=direct and they are not configured. */
   intelligence: { apiKey: string; channelCode: string };
   slack: { botToken: string; appToken: string; teamId: string; channelId: string; ownerUserId: string };
   github: { token: string; owner: string; name: string; ref: string; pathPrefix: string };
@@ -48,6 +49,25 @@ function optional(environment: NodeJS.ProcessEnv, name: string): string | null {
   return value === undefined || value.trim() === '' ? null : value.trim();
 }
 
+/**
+ * CopilotKit Intelligence is used only by the managed Slack transport. With
+ * ACCORD_SLACK_TRANSPORT=direct the Slack bridge runs without it, so its values become optional
+ * (empty when unset; empty values are never used as redaction secrets).
+ */
+function loadIntelligenceConfig(environment: NodeJS.ProcessEnv): AccordConfig['intelligence'] {
+  const transport = optional(environment, 'ACCORD_SLACK_TRANSPORT') ?? 'managed';
+  if (transport !== 'managed' && transport !== 'direct') {
+    throw new AccordError(publicError('INVALID_INPUT', 'ACCORD_SLACK_TRANSPORT must be managed or direct'));
+  }
+  if (transport === 'direct') {
+    return {
+      apiKey: optional(environment, 'INTELLIGENCE_API_KEY') ?? '',
+      channelCode: optional(environment, 'CHANNEL_CODE') ?? '',
+    };
+  }
+  return { apiKey: required(environment, 'INTELLIGENCE_API_KEY'), channelCode: required(environment, 'CHANNEL_CODE') };
+}
+
 /** Parses and validates the whole runtime configuration. Each factory still validates its own slice. */
 export function loadAccordConfig(environment: NodeJS.ProcessEnv = process.env): AccordConfig {
   const mode = required(environment, 'ACCORD_MODE');
@@ -68,7 +88,7 @@ export function loadAccordConfig(environment: NodeJS.ProcessEnv = process.env): 
   return {
     mode,
     model: loadModelConfig(environment),
-    intelligence: { apiKey: required(environment, 'INTELLIGENCE_API_KEY'), channelCode: required(environment, 'CHANNEL_CODE') },
+    intelligence: loadIntelligenceConfig(environment),
     slack: {
       botToken: required(environment, 'SLACK_BOT_TOKEN'),
       appToken: required(environment, 'SLACK_APP_TOKEN'),
