@@ -1,5 +1,5 @@
 node_modules/
-# .env is tracked at the team's explicit decision; see team.env for the reasoning.
+# Credentials are never committed. Copy .env.example to .env and fill it in locally.
 .env.local
 *.log
 dist/
@@ -20,6 +20,8 @@ work/demo-branches/
 .env
 .env.*
 !.env.example
+team.env
+*.env
 
 # Added by CopilotKit CLI: managed Channel setup credentials and artifacts.
 .copilotkit/artifacts/
